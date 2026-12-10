@@ -27,34 +27,87 @@
 └──────────────────────────────────────────────────────────────────────────────┘
 """
 
-from typing import Any, Dict, List
+from typing import Any, Container, Dict, List
 from google.adk.tools import FunctionTool
 import requests
 import json
 import urllib.parse
 from src.utils.logger import setup_logger
+from src.utils.tool_naming import sanitize_tool_name, unique_tool_name
+from src.services.adk.custom_tools import (
+    CustomToolBuilder,
+    declare_body_params,
+    normalize_body_param,
+    strip_modes_meta,
+)
 from src.services.adk.tools import exit_loop
 from src.services.adk.tools import create_text_to_speech_tool
 
 logger = setup_logger(__name__)
 
 
+
+
+def _nexus_credential_ref(config):
+    """Adapts the Nexus dialog's scalar credential_id to the map shape the tool
+    and MCP paths use."""
+    credential_id = config.get("credential_id")
+    return {"nexus_api_key": credential_id} if credential_id else {}
+
+def _apply_vault_refs(tool_config, headers, _db=None):
+    """Resolves headers that point at the credential vault.
+
+    Opens its own short-lived session because neither tool builder carries one.
+    Any failure falls back to the inline headers, so a vault outage degrades to
+    today's behaviour instead of breaking the tool.
+    """
+    credential_refs = tool_config.get("credential_refs") or {}
+    if not credential_refs:
+        return headers
+
+    from src.config.database import SessionLocal
+    from src.services.adk.integration_credentials import (
+        DatabaseCredentialVault,
+        resolve_credential_refs,
+    )
+    from src.utils.crypto import decrypt_api_key
+
+    session = SessionLocal()
+    try:
+        return resolve_credential_refs(
+            headers,
+            credential_refs,
+            vault=DatabaseCredentialVault(session),
+            decrypt=decrypt_api_key,
+        )
+    finally:
+        session.close()
+
 class ToolBuilder:
     def __init__(self):
         self.tools = []
 
-    def _create_http_tool(self, tool_config: Dict[str, Any]) -> FunctionTool:
-        """Create an HTTP tool based on the provided configuration."""
+    def _create_http_tool(
+        self, tool_config: Dict[str, Any], taken_names: Container[str] = ()
+    ) -> FunctionTool:
+        """Create an HTTP tool based on the provided configuration.
+
+        `taken_names` are the function names already registered on this agent, so
+        two tools never answer to the same one.
+        """
         name = tool_config["name"]
         description = tool_config["description"]
         endpoint = tool_config["endpoint"]
         method = tool_config["method"]
         headers = tool_config.get("headers", {})
+        # Second header-injection path: hardening only one of the two would
+        # leave the other echoing inline secrets.
+        headers = _apply_vault_refs(tool_config, headers)
         parameters = tool_config.get("parameters", {}) or {}
-        values = tool_config.get("values", {})
+        values = strip_modes_meta(tool_config.get("values"))
         error_handling = tool_config.get("error_handling", {})
 
-        # ORACLE HOTFIX 2026-07-02: aceitar formato aninhado (parameters.*) E flat (topo)
+        # NEXCORE FIX (2026-07-02, refeito 2026-12-10 sobre a release 1.2): aceitar formato aninhado (parameters.*) E flat (topo)
         path_params = parameters.get("path_params") or tool_config.get("path_params") or {}
         query_params = parameters.get("query_params") or tool_config.get("query_params") or {}
         body_params = parameters.get("body_params") or tool_config.get("body_params") or {}
@@ -93,7 +146,7 @@ class ToolBuilder:
                         # Otherwise, use the default value from the configuration
                         query_params_dict[param] = value
 
-                # ORACLE HOTFIX 2026-07-02: values so viram query em metodos SEM corpo.
+                # NEXCORE FIX (2026-07-02, refeito 2026-12-10 sobre a release 1.2): values so viram query em metodos SEM corpo.
                 # Em POST/PUT/PATCH os values (ex: url, type, caption) devem ir no BODY.
                 if str(method).upper() in ("GET", "DELETE", "HEAD"):
                     for param, value in values.items():
@@ -199,9 +252,10 @@ class ToolBuilder:
 
         # Adds body parameters
         for param, param_config in body_params.items():
-            required = "Required" if param_config.get("required", False) else "Optional"
+            schema = normalize_body_param(param_config)
+            required = "Required" if schema["required"] else "Optional"
             param_docs.append(
-                f"{param} ({param_config['type']}, {required}): {param_config['description']}"
+                f"{param} ({schema['type']}, {required}): {schema['description']}"
             )
 
         # Adds default values
@@ -220,36 +274,16 @@ class ToolBuilder:
         String containing the response in JSON format
         """
 
-        # Defines the function name to be used by the ADK
-        http_tool.__name__ = name
+        # The name the ADK dispatches by, coerced to what the providers accept
+        # (a space/accent in it breaks the whole turn). It has to be set before
+        # FunctionTool reads it — the tool answers to the name captured there.
+        http_tool.__name__ = unique_tool_name(name, taken_names)
+        if http_tool.__name__ != name:
+            logger.info(
+                f"Custom tool '{name}' is exposed to the LLM as '{http_tool.__name__}'"
+            )
 
-        # ORACLE HOTFIX 2026-07-02: funcao com parametros NOMEADOS reais para o LLM
-        # receber o schema. Obrigatorios primeiro (evita "non-default follows default").
-        try:
-            _pnames = []
-            for _p in list(path_params.keys()) + list(query_params.keys()):
-                _pnames.append((_p, True))
-            for _p, _pc in body_params.items():
-                _req = not (isinstance(_pc, dict) and not _pc.get("required", False))
-                _pnames.append((_p, _req))
-            _pnames = [x for x in _pnames if x[1]] + [x for x in _pnames if not x[1]]
-            if _pnames:
-                _sig_parts = [(_n if _r else _n + "=None") for _n, _r in _pnames]
-                _call_src = ", ".join([_n + "=" + _n for _n, _ in _pnames])
-                _src = (
-                    "def _tool_fn(" + ", ".join(_sig_parts) + "):\n"
-                    "    _kw = dict(" + _call_src + ")\n"
-                    "    _kw = {k: v for k, v in _kw.items() if v is not None}\n"
-                    "    return _impl(**_kw)\n"
-                )
-                _ns = {"_impl": http_tool}
-                exec(_src, _ns)
-                _tool_fn = _ns["_tool_fn"]
-                _tool_fn.__name__ = name
-                _tool_fn.__doc__ = http_tool.__doc__
-                return FunctionTool(func=_tool_fn)
-        except Exception as _e:
-            logger.error("ORACLE fix: falha ao gerar assinatura de " + str(name) + ": " + str(_e))
+        declare_body_params(http_tool, body_params)
 
         return FunctionTool(func=http_tool)
 
@@ -267,15 +301,18 @@ class ToolBuilder:
         """
         self.tools = []
 
-        # First, process custom_tool_ids using CustomToolBuilder
+        # First, process custom_tool_ids using CustomToolBuilder. It is handed the
+        # IDs only: the http_tools below are the same tools expanded from those very
+        # IDs (by get_agent, or by the core service when it saves the agent), so
+        # letting CustomToolBuilder see them too would build each tool twice.
+        built_from_ids = set()
         if agent_config.get("custom_tool_ids") and db:
-            from src.services.adk.custom_tools import CustomToolBuilder
-
             custom_tool_builder = CustomToolBuilder()
             custom_tools_from_ids = custom_tool_builder.build_tools(
-                agent_config, db
+                {"custom_tool_ids": agent_config["custom_tool_ids"]}, db
             )
             self.tools.extend(custom_tools_from_ids)
+            built_from_ids = {tool.func.__name__ for tool in custom_tools_from_ids}
             logger.info(
                 f"Added {len(custom_tools_from_ids)} tools from custom_tool_ids"
             )
@@ -295,8 +332,23 @@ class ToolBuilder:
         ):
             http_tools = agent_config["tools"].get("http_tools", [])
 
+        taken_names = set(built_from_ids)
         for http_tool_config in http_tools:
-            self.tools.append(self._create_http_tool(http_tool_config))
+            # An http_tool that carries the name of a tool already built from its ID
+            # is that same tool, expanded into the config. The ID is the fresher
+            # source — the expanded copy can be a stale snapshot — so skip it. The
+            # comparison is on the sanitized name: that is the one the tool built
+            # from the id ended up answering to.
+            expanded_name = http_tool_config.get("name")
+            if expanded_name and sanitize_tool_name(expanded_name) in built_from_ids:
+                logger.debug(
+                    f"Skipping http_tool '{expanded_name}': "
+                    "already built from custom_tool_ids"
+                )
+                continue
+            http_tool = self._create_http_tool(http_tool_config, taken_names)
+            taken_names.add(http_tool.func.__name__)
+            self.tools.append(http_tool)
 
         # Add exit_loop tool if specified in configuration
         if agent_config.get("enable_exit_loop", False):
@@ -441,6 +493,13 @@ class ToolBuilder:
                     knowledge_nexus_config.get("nexus_api_key")
                     or knowledge_nexus_config.get("apiKey")
                 )
+                # Only the key goes to the vault: nexus_base_url and space_id
+                # are the address, and keeping them out is what lets one
+                # credential serve agents pointing at different spaces.
+                api_key = _apply_vault_refs(
+                    {"credential_refs": _nexus_credential_ref(knowledge_nexus_config)},
+                    {"nexus_api_key": api_key},
+                ).get("nexus_api_key")
                 space_id = (
                     knowledge_nexus_config.get("space_id")
                     or knowledge_nexus_config.get("spaceId")
@@ -524,6 +583,8 @@ class ToolBuilder:
                 from src.services.adk.tools.google_calendar import (
                     create_check_availability_tool,
                     create_calendar_event_tool,
+                    create_cancel_event_tool,
+                    create_edit_event_tool,
                 )
 
                 # Use agent_id from parameter if available, otherwise try to get from config
@@ -552,8 +613,28 @@ class ToolBuilder:
                         )
                     )
 
+                    # Add cancel_event tool with configs from agent.config.integrations
+                    self.tools.append(
+                        create_cancel_event_tool(
+                            agent_id=effective_agent_id,
+                            calendar_config=google_calendar_config,
+                            credentials_config=google_calendar_credentials,
+                            db=db
+                        )
+                    )
+
+                    # Add edit_event tool with configs from agent.config.integrations
+                    self.tools.append(
+                        create_edit_event_tool(
+                            agent_id=effective_agent_id,
+                            calendar_config=google_calendar_config,
+                            credentials_config=google_calendar_credentials,
+                            db=db
+                        )
+                    )
+
                     logger.info(
-                        f"Added Google Calendar tools (check_availability, create_event) "
+                        f"Added Google Calendar tools (check_availability, create_event, cancel_event, edit_event) "
                         f"for agent {effective_agent_id}"
                     )
             except Exception as e:

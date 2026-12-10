@@ -123,14 +123,13 @@ Na aba **Environment Variables** do recurso, adicione **uma** variável:
 
 ## 🔧 As correções que já vêm aplicadas
 
-O serviço **processor** é construído pelo Coolify a partir do `processor.Dockerfile`, que copia 4 arquivos corrigidos da pasta `patches/` por cima da imagem oficial (os fixes ficam embutidos na imagem):
+O serviço **processor** é construído pelo Coolify a partir do `processor.Dockerfile`, que usa a imagem oficial do Evo **presa numa versão testada** (por digest, release 1.2) e copia só 1 arquivo corrigido da pasta `patches/` por cima dela:
 
 | Arquivo | Corrige |
 |---------|---------|
-| `tool_builder.py` | ferramentas HTTP (enviar imagem/vídeo/PDF, consultar APIs) + Google Calendar |
-| `agent_service.py` | carregamento das ferramentas customizadas |
-| `custom_tool_service.py` | consulta das ferramentas no banco |
-| `database.py` | conexão do banco (sslmode) |
+| `tool_builder.py` | ferramentas HTTP: parâmetros de path/query/body vindos da configuração da ferramenta (enviar imagem/vídeo/PDF, consultar APIs) e query só em GET/DELETE/HEAD |
+
+Os outros bugs antigos (carregamento das ferramentas customizadas, consulta no banco, conexão do banco) **já foram corrigidos pelo próprio Evo na release 1.2**, por isso os arquivos `agent_service.py`, `custom_tool_service.py` e `database.py` saíram daqui. Copiar versões antigas por cima da imagem nova quebrava o processor (`ImportError`).
 
 Com isso, as **custom tools** e a **integração Google Calendar** dos agentes funcionam de verdade — coisa que na versão oficial ainda está com bug.
 

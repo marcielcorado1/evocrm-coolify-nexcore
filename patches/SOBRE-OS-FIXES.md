@@ -5,6 +5,13 @@ Pacote para aplicar, em **qualquer instalação nova do EvoCRM**, os 6 bugfixes 
 > Feito para reuso nas instalações dos alunos do ecossistema **NexCore**.
 > Patches criados e validados em produção em 2026-07-03.
 
+> ### ⚠️ Atualização 2026-12-10 (release 1.2 do Evo)
+> A release 1.2 do `evo-ai-processor-community` já corrigiu os bugs 1, 2, 3 e 6 e a conexão do banco.
+> Os arquivos antigos `agent_service.py`, `custom_tool_service.py` e `database.py` foram **removidos**: copiados por cima
+> da versão nova, eles derrubavam o processor (`ImportError: AgentValidationError`).
+> Ficou só o `tool_builder.py`, refeito sobre o arquivo da 1.2, com os fixes **4** (formato flat) e **5** (values no body em POST).
+> O `processor.Dockerfile` agora prende a imagem base por digest para um deploy não puxar outra versão sozinho.
+
 ---
 
 ## 📦 O que tem no pacote
