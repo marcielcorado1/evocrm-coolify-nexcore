@@ -15,6 +15,29 @@ PATCHES = [
   }
 ]
 
+# Widget: o botão "Enviar por email" chama POST /widget/messages/email_transcript,
+# mas o backend só tem POST /widget/conversations/transcript (erro 404/405 no chat).
+# Cria o caminho que o widget chama, apontando para a ação que já existe.
+ROUTES_FILE = '/app/config/routes.rb'
+if File.exist?(ROUTES_FILE)
+  r = File.read(ROUTES_FILE, encoding: 'UTF-8')
+  if r.include?('email_transcript')
+    puts "[boot_patches] ok (já aplicado): rota widget email_transcript"
+  else
+    anchor = /(namespace :widget do\n(?:(?!\n\s*end\n).)*?)(\n(\s*)resources :messages, only: \[:index, :create, :update\]\n)/m
+    if r.match?(anchor)
+      r = r.sub(anchor) do
+        pre, line, ind = $1, $2, $3
+        "#{pre}#{line}#{ind}post 'messages/email_transcript', to: 'conversations#transcript'\n"
+      end
+      File.write(ROUTES_FILE, r)
+      puts "[boot_patches] aplicado: rota widget email_transcript"
+    else
+      puts "[boot_patches] AVISO: rota widget email_transcript não aplicada (routes.rb mudou)"
+    end
+  end
+end
+
 PATCHES.each do |p|
   next unless File.exist?(p[:file])
   s = File.read(p[:file])
