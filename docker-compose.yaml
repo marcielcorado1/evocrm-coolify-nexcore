@@ -133,6 +133,8 @@ services:
       - evocrm_storage:/app/storage
     environment:
       - RAILS_ENV=production
+      # idioma padrão do CRM (e-mails, como a transcrição do widget)
+      - DEFAULT_LOCALE=${DEFAULT_LOCALE:-pt_BR}
       - RAILS_SERVE_STATIC_FILES=true
       - RAILS_LOG_TO_STDOUT=true
       - SECRET_KEY_BASE=${SERVICE_BASE64_64_SECRETKEYBASE}
@@ -164,12 +166,16 @@ services:
       - core
 
   crm_sidekiq:
-    image: evoapicloud/evo-ai-crm-community:latest
+    # mesmo build do crm: os e-mails (ex.: transcrição do widget) são montados aqui
+    build:
+      context: .
+      dockerfile: crm.Dockerfile
     command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml"]
     volumes:
       - evocrm_storage:/app/storage
     environment:
       - RAILS_ENV=production
+      - DEFAULT_LOCALE=${DEFAULT_LOCALE:-pt_BR}
       - SECRET_KEY_BASE=${SERVICE_BASE64_64_SECRETKEYBASE}
       - JWT_SECRET_KEY=${SERVICE_BASE64_JWT}
       - EVOAI_CRM_API_TOKEN=${SERVICE_BASE64_CRMTOKEN}

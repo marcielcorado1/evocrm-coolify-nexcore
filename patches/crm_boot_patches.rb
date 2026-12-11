@@ -7,6 +7,14 @@ PATCHES = [
     subs: [["params[:data].present? &&", "!params[:data].nil? &&"]]
   },
   {
+    # e-mail de transcrição do widget em português (data dd/mm/aaaa e "Anexos")
+    file: '/app/app/views/mailers/conversation_reply_mailer/conversation_transcript.html.erb',
+    subs: [
+      ["strftime('%b %d, %I:%M %p %Z')", "strftime('%d/%m/%Y %H:%M')"],
+      ["<p>Attachments:</p>", "<p>Anexos:</p>"]
+    ]
+  },
+  {
     file: '/app/app/controllers/api/v1/evolution_go/qrcodes_controller.rb',
     subs: [
       ["parsed_response['data']['Qrcode']", "(parsed_response['data']['Qrcode'] || parsed_response['data']['qrcode'])"],
@@ -40,7 +48,7 @@ end
 
 PATCHES.each do |p|
   next unless File.exist?(p[:file])
-  s = File.read(p[:file])
+  s = File.read(p[:file], encoding: 'UTF-8')
   changed = false
   p[:subs].each do |old, new|
     next if s.include?(new)   # já aplicado
