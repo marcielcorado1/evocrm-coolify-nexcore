@@ -275,6 +275,8 @@ services:
       - REDIS_URL=redis://redis:6379/1
       - AI_PROCESSOR_URL=http://processor:8000
       - BOT_RUNTIME_SECRET=${SERVICE_BASE64_BOTSECRET}
+      # aviso enviado ao cliente quando a IA não consegue responder (sem crédito, fora do ar...)
+      - "AI_FAILURE_NOTICE=${AI_FAILURE_NOTICE:-Estamos com uma instabilidade e não conseguimos responder agora. Já já te respondemos por aqui.}"
       - AI_CALL_TIMEOUT_SECONDS=30
     depends_on:
       - processor
